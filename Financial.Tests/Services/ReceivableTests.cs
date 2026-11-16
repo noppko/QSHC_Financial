@@ -9,6 +9,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using System.Globalization;
 
 namespace Financial.Tests.Services
 {
@@ -249,6 +250,30 @@ namespace Financial.Tests.Services
             new ReceivableOptions { StartDate = new DateTime(2026, 10, 1) }.EffectiveStartDate(new DateTime(2027, 11, 1)).Should().Be(new DateTime(2026, 10, 1), "กำหนดเองแล้วไม่เลื่อนตามปีงบ");
             ReceivableSyncWorker.NightlyFrom(TODAY, new ReceivableOptions { StartDate = new DateTime(2026, 10, 1), SyncDaysBack = 90 }).Should().Be(new DateTime(2026, 10, 1));
             ReceivableSyncWorker.NightlyFrom(new DateTime(2027, 6, 1), new ReceivableOptions { StartDate = new DateTime(2026, 10, 1), SyncDaysBack = 90 }).Should().Be(new DateTime(2027, 3, 3));
+        }
+
+        [Theory]
+        [InlineData("2026-11-16 09:00", null, true)]                 // ยังไม่เคยรัน
+        [InlineData("2026-11-16 09:00", "2026-11-13 11:36", true)]   // แอปปิดช่วง 14–16 พ.ย. → พลาดรอบ 03:00 วันนี้
+        [InlineData("2026-11-16 09:00", "2026-11-16 03:05", false)]  // รอบวันนี้รันแล้ว
+        [InlineData("2026-11-16 02:30", "2026-11-15 03:02", false)]  // ยังไม่ถึง 03:00 วันนี้ รอบเมื่อวานรันแล้ว
+        [InlineData("2026-11-16 02:30", "2026-11-14 03:02", true)]   // พลาดรอบเมื่อวาน
+        public void MissedRun_DetectsNightlyRunSkippedWhileAppWasDown(string now, string? lastRun, bool expected)
+            => Financial.Services.Reports.FiscalRefreshWorker.MissedRun(DateTime.Parse(now, CultureInfo.InvariantCulture), 3,
+                lastRun is null ? null : DateTime.Parse(lastRun, CultureInfo.InvariantCulture)).Should().Be(expected);
+
+        [Fact]
+        public async Task Sync_SameDataTwice_IsNotCountedAsUpdated_EvenWithMillisecondsFromHis()
+        {
+            using var db = TestHost.CreateInMemoryDb();
+            var withMs = new DateTime(2026, 11, 1, 10, 15, 30, 457);
+            var his = new FakeHis { Bills = [Bill(1, billDate: withMs) with { VisitEnd = withMs.AddHours(2), VisitStart = withMs.AddDays(-2) }] };
+            await Sync(db, his).SyncAsync(FROM, TO);
+
+            var second = await Sync(db, his).SyncAsync(FROM, TO);
+
+            second.Updated.Should().Be(0, "เวลาจาก HIS มีมิลลิวินาที แต่คอลัมน์เก็บถึงวินาที — ต้องไม่นับว่าเปลี่ยนทุกรอบ");
+            (await db.ArReceivables.SingleAsync()).DischargeDate.Should().Be(new DateTime(2026, 11, 1, 12, 15, 30));
         }
 
         [Fact]

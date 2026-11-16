@@ -133,7 +133,45 @@ namespace Financial.Services.Reports
         }
 
         protected override Task ExecuteAsync(CancellationToken stoppingToken)
-            => Task.WhenAll(ProcessQueueAsync(stoppingToken), ScheduleNightlyAsync(stoppingToken));
+            => Task.WhenAll(ProcessQueueAsync(stoppingToken), ScheduleNightlyAsync(stoppingToken), CatchUpAsync(stoppingToken));
+
+        /// <summary>เวลารอบอัตโนมัติล่าสุดที่ควรเกิดขึ้นแล้ว (วันนี้ถ้าเลยเวลาแล้ว ไม่งั้นเมื่อวาน)</summary>
+        public static DateTime LastScheduled(DateTime now, int hour)
+        {
+            var today = now.Date.AddHours(Math.Clamp(hour, 0, 23));
+            return now >= today ? today : today.AddDays(-1);
+        }
+
+        /// <summary>พลาดรอบอัตโนมัติ (แอปปิด/ถูก recycle ตอนถึงเวลา) — ยังไม่เคยรัน หรือรันครั้งล่าสุดก่อนรอบที่ควรเกิด</summary>
+        public static bool MissedRun(DateTime now, int hour, DateTime? lastRun) => lastRun is null || lastRun < LastScheduled(now, hour);
+
+        /// <summary>
+        /// แอปเริ่มทำงาน: ถ้าพลาดรอบกลางคืน (เช่น เครื่อง/IIS ปิดตอน 02:00) ประมวลผลทันที — ไม่ต้องรอคืนถัดไป
+        /// </summary>
+        private async Task CatchUpAsync(CancellationToken stoppingToken)
+        {
+            if (!_options.AutoRefreshEnabled) return;
+            try
+            {
+                var now = ThaiClock.Now(_timeProvider);
+                var year = FiscalYear.Of(now).BuddhistYear;
+                using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<Data.ApplicationDbContext>();
+                var lastRun = await db.FiscalSchemeTotals.AsNoTracking().Where(t => t.FiscalYear == year)
+                    .MaxAsync(t => (DateTime?)t.RefreshedAt, stoppingToken);
+                if (!MissedRun(now, _options.AutoRefreshHour, lastRun)) return;
+
+                _logger.LogInformation("Fiscal summary nightly run was missed (last {LastRun:yyyy-MM-dd HH:mm}) — catching up now", lastRun);
+                foreach (var y in YearsToRefresh(now)) _queue.Enqueue(y);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+            {
+                _logger.LogWarning(ex, "Cannot check missed fiscal summary run");
+            }
+        }
 
         private async Task ProcessQueueAsync(CancellationToken stoppingToken)
         {

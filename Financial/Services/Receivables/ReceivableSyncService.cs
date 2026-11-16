@@ -205,13 +205,13 @@ namespace Financial.Services.Receivables
             var before = (r.BilledAmount, r.SchemeCode, r.PatientTypeCode, r.PayorCode, r.AgreementName, r.VisitNumber, r.DischargeDate);
 
             r.BillNumber = Truncate(bill.BillNumber, 30) ?? string.Empty;
-            r.BillDate = bill.BillDate;
+            r.BillDate = Seconds(bill.BillDate);
             r.HisVisitUid = bill.VisitUid;
             r.VisitNumber = Truncate(bill.VisitNumber, 20);
             r.Hn = Truncate(bill.Hn, 20);
             r.PatientTypeCode = type;
-            r.VisitStartDate = bill.VisitStart;
-            r.DischargeDate = bill.VisitEnd;
+            r.VisitStartDate = Seconds(bill.VisitStart);
+            r.DischargeDate = Seconds(bill.VisitEnd);
             r.SchemeCode = scheme;
             r.PayorCode = Truncate(bill.PayorCode, 50);
             r.PayorName = Truncate(bill.PayorName, 200);
@@ -228,5 +228,12 @@ namespace Financial.Services.Receivables
             => r.StatusHistories.Add(new ArStatusHistory { FromStatus = from, ToStatus = to, Reason = reason, ChangedAt = at });
 
         private static string? Truncate(string? value, int max) => value is null ? null : value.Length <= max ? value : value[..max];
+
+        /// <summary>
+        /// ตัดเศษวินาทีของเวลาจาก HIS (datetime มี ms) ให้ตรงกับคอลัมน์ datetime2(0) — ไม่เช่นนั้นทุกรอบจะเห็นว่า "เปลี่ยน" ทั้งที่ข้อมูลเดิม
+        /// </summary>
+        internal static DateTime Seconds(DateTime value) => new(value.Ticks - value.Ticks % TimeSpan.TicksPerSecond, value.Kind);
+
+        internal static DateTime? Seconds(DateTime? value) => value is null ? null : Seconds(value.Value);
     }
 }

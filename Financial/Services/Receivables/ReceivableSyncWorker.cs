@@ -105,11 +105,22 @@ namespace Financial.Services.Receivables
             {
                 using var scope = _scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-                if (await db.ArReceivables.AnyAsync(stoppingToken)) return;
+                var now = ThaiClock.Now(_timeProvider);
+                if (!await db.ArReceivables.AnyAsync(stoppingToken))
+                {
+                    var from = _options.EffectiveStartDate(now);
+                    _logger.LogInformation("No receivables yet — initial sync from {From:yyyy-MM-dd}", from);
+                    _queue.Enqueue(from);
+                    return;
+                }
 
-                var from = _options.EffectiveStartDate(ThaiClock.Now(_timeProvider));
-                _logger.LogInformation("No receivables yet — initial sync from {From:yyyy-MM-dd}", from);
-                _queue.Enqueue(from);
+                // พลาดรอบกลางคืน (แอป/เครื่องปิดตอน AutoSyncHour) → ดึงทันทีเมื่อแอปเริ่ม ไม่ต้องรอคืนถัดไป
+                var lastRun = await db.ArReceivables.AsNoTracking().MaxAsync(r => (DateTime?)r.LastSyncedAt, stoppingToken);
+                if (FiscalRefreshWorker.MissedRun(now, _options.AutoSyncHour, lastRun))
+                {
+                    _logger.LogInformation("Receivable nightly sync was missed (last {LastRun:yyyy-MM-dd HH:mm}) — catching up now", lastRun);
+                    _queue.Enqueue(NightlyFrom(now, _options));
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
