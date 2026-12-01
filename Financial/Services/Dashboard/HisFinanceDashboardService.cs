@@ -64,7 +64,7 @@ namespace Financial.Services.Dashboard
             var volumeTask = Section("ปริมาณผู้ป่วย", warnings, () => Cached($"his:volume:{today:yyyyMMdd}", LiveCache,
                 ct => QueryAsync(HisQueries.Volume, ReadVolume, ct, ("@today", today), ("@tomorrow", tomorrow)), cancellationToken));
             var pendingOpdTask = Section("ผู้ป่วยนอกรอชำระ", warnings, () => Cached("his:pending:O", LiveCache,
-                ct => QueryAsync(HisQueries.PendingOpd, r => ReadPending(r, "O", now, _premiumClinicCodes), ct, ("@today", today), ("@tomorrow", tomorrow), ("@since", now.AddHours(-8))), cancellationToken));
+                ct => QueryAsync(HisQueries.PendingOpd, r => ReadPending(r, "O", now, _premiumClinicCodes), ct, ("@today", today), ("@asof", now), ("@since", now.AddHours(-8))), cancellationToken));
             var pendingIpdTask = Section("ผู้ป่วยในรอชำระ", warnings, () => Cached("his:pending:I", LiveCache,
                 ct => QueryAsync(HisQueries.PendingIpd, r => ReadPending(r, "I", now), ct), cancellationToken));
 
@@ -111,6 +111,44 @@ namespace Financial.Services.Dashboard
             return pending.Select(p => _cache.TryGetValue(IdentityKey(p.VisitUid), out PatientIdentity? id) && id is not null
                 ? p with { Hn = id.Hn, PatientName = id.Name }
                 : p).ToList();
+        }
+
+        public async Task<IReadOnlyList<PendingPayment>> GetPendingOpdAsync(DateTime asOf, bool includePatientIdentity = false, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(_connectionString)) throw new InvalidOperationException("ยังไม่ได้ตั้งค่า ConnectionStrings:HealthObject");
+            // ปัดเป็นนาทีให้ผู้ใช้หลายคนใช้ cache ร่วมกัน · เวลาย้อนหลังข้อมูลไม่เปลี่ยนแล้ว → cache นานกว่า
+            var at = new DateTime(asOf.Year, asOf.Month, asOf.Day, asOf.Hour, asOf.Minute, 0);
+            var live = ThaiClock.Now(_timeProvider) - at < TimeSpan.FromMinutes(2);
+            var pending = await Cached($"his:pending:O:{at:yyyyMMddHHmm}", live ? LiveCache : HistoryCache,
+                ct => QueryAsync(HisQueries.PendingOpd, r => ReadPending(r, "O", at, _premiumClinicCodes), ct, ("@today", at.Date), ("@asof", at), ("@since", at.AddHours(-8))),
+                cancellationToken);
+            return includePatientIdentity && pending.Count > 0 ? await AddIdentityAsync(pending, [], cancellationToken) : pending;
+        }
+
+        public async Task<PaymentHoursReport> GetPaymentHoursAsync(DateOnly from, DateOnly to, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(_connectionString))
+                return PaymentHoursBuilder.Build(from, to, [], ["ยังไม่ได้ตั้งค่า ConnectionStrings:HealthObject"]);
+            var today = DateOnly.FromDateTime(ThaiClock.Now(_timeProvider));
+            var warnings = new List<string>();
+            var rows = await Section("ช่วงเวลาชำระเงิน", warnings, () => Cached($"his:payhours:{from:yyyyMMdd}:{to:yyyyMMdd}", to >= today ? LiveCache : HistoryCache,
+                ct => QueryAsync(HisQueries.PaymentHours, ReadPaymentHours, ct,
+                    ("@from", from.ToDateTime(TimeOnly.MinValue)), ("@to", to.AddDays(1).ToDateTime(TimeOnly.MinValue))), cancellationToken));
+            return PaymentHoursBuilder.Build(from, to, rows ?? [], warnings);
+        }
+
+        internal static List<PaymentHourRow> ReadPaymentHours(IDataReader r)
+        {
+            int kind = r.GetOrdinal("Kind"), side = r.GetOrdinal("Side"), day = r.GetOrdinal("Day"), hour = r.GetOrdinal("Hour"), count = r.GetOrdinal("Count"),
+                amount = r.GetOrdinal("Amount"), wait = r.GetOrdinal("WaitMinutes"), waitCount = r.GetOrdinal("WaitCount");
+            var rows = new List<PaymentHourRow>();
+            while (r.Read())
+            {
+                rows.Add(new PaymentHourRow(r.GetString(kind).Trim(), r.GetString(side).Trim(), DateOnly.FromDateTime(r.GetDateTime(day)),
+                    Convert.ToInt32(r.GetValue(hour)), Convert.ToInt32(r.GetValue(count)), Dec(r, amount),
+                    r.IsDBNull(wait) ? 0 : Convert.ToInt32(r.GetValue(wait)), r.IsDBNull(waitCount) ? 0 : Convert.ToInt32(r.GetValue(waitCount))));
+            }
+            return rows;
         }
 
         private static string IdentityKey(long visitUid) => $"his:identity:{visitUid}";
@@ -250,6 +288,9 @@ namespace Financial.Services.Dashboard
             var locCode = Optional("LocationCode");
             // ยา (เฉพาะ OPD query) — ไม่มีคอลัมน์ = ไม่คิดสถานะยา
             int drugItems = Optional("DrugItems"), drugVerified = Optional("DrugVerified"), drugDispensed = Optional("DrugDispensed"), drugVerifiedAt = Optional("DrugVerifiedAt");
+            // ยากลับบ้านค้างจ่าย (เฉพาะ IPD query) · ER + ที่มาของเวลาเริ่มรอ (เฉพาะ OPD query)
+            var pendingDrugs = Optional("PendingDrugItems");
+            int emergency = Optional("IsEmergency"), startSource = Optional("WaitStartSource");
             var rows = new List<PendingPayment>();
             while (r.Read())
             {
@@ -265,6 +306,13 @@ namespace Financial.Services.Dashboard
                 int Int(int i) => i >= 0 && !r.IsDBNull(i) ? Convert.ToInt32(r.GetValue(i)) : 0;
                 int items = Int(drugItems), verified = Int(drugVerified), dispensed = Int(drugDispensed);
                 DateTime? verifiedAt = drugVerifiedAt >= 0 && !r.IsDBNull(drugVerifiedAt) ? r.GetDateTime(drugVerifiedAt) : null;
+                var isEmergency = Int(emergency) == 1;
+                var waitStart = startSource >= 0 && !r.IsDBNull(startSource) ? Convert.ToString(r.GetValue(startSource))?.Trim() : null;
+
+                // ไม่มียาค้างจ่าย + ไม่มีค่าใช้จ่าย = กลับบ้านได้เลย ไม่ต้องรอการเงิน → ไม่นับว่ารอ
+                //   IPD: ต้อง Medical Discharge แล้ว · OPD: ออกจากห้องตรวจแล้ว (ทุกแถวใน query) และยาที่สั่งจ่ายครบ/ไม่มียา
+                if (type == PendingZones.IPD && pendingDrugs >= 0 && CanGoHome(billing, amountValue, Int(pendingDrugs))) continue;
+                if (type == PendingZones.OPD && drugItems >= 0 && CanGoHome(true, amountValue, Math.Max(0, items - dispensed))) continue;
 
                 var (drugStage, financeSince) = DrugStages.Resolve(items, verified, dispensed, verifiedAt, billing, examDoneAt);
                 static int Minutes(DateTime now, DateTime? since) => since is null ? 0 : Math.Max(0, (int)(now - since.Value).TotalMinutes);
@@ -280,10 +328,18 @@ namespace Financial.Services.Dashboard
                     visitUid,
                     Zone: type == PendingZones.OPD && PendingZones.IsPremium(locationCode, location, premiumClinicCodes) ? PendingZones.PREMIUM : type,
                     DrugStage: drugStage,
-                    ScreeningMinutes: drugStage == DrugStages.WAIT_SCREENING ? Minutes(now, examDoneAt) : null));
+                    ScreeningMinutes: drugStage == DrugStages.WAIT_SCREENING ? Minutes(now, examDoneAt) : null,
+                    IsEmergency: isEmergency,
+                    WaitStartSource: waitStart));
             }
             return rows;
         }
+
+        /// <summary>
+        /// กลับบ้านได้เลย ไม่ต้องรอการเงิน: พร้อมกลับ (IPD = Medical Discharge แล้ว, OPD = ออกจากห้องตรวจแล้ว) + ไม่มียาค้างจ่าย + ไม่มีค่าใช้จ่าย
+        /// </summary>
+        public static bool CanGoHome(bool readyToLeave, decimal amount, int pendingDrugItems)
+            => readyToLeave && amount <= 0 && pendingDrugItems <= 0;
 
         private static decimal Dec(IDataRecord r, int i) => r.IsDBNull(i) ? 0m : Convert.ToDecimal(r.GetValue(i));
     }
@@ -387,6 +443,7 @@ namespace Financial.Services.Dashboard
         public static readonly string Volume = Load("dashboard-volume.sql");
         public static readonly string PendingOpd = Load("dashboard-pending-opd.sql");
         public static readonly string PendingIpd = Load("dashboard-pending-ipd.sql");
+        public static readonly string PaymentHours = Load("report-payment-hours.sql");
         public static readonly string FiscalPayor = Load("report-fiscal-payor.sql");
         public static readonly string ArCreditBills = Load("ar-credit-bills.sql");
         public static readonly string PendingIdentity = Load("dashboard-pending-identity.sql");

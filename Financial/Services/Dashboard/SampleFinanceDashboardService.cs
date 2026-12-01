@@ -30,6 +30,54 @@ namespace Financial.Services.Dashboard
             _timeProvider = timeProvider;
         }
 
+        /// <summary>สัดส่วนผู้ป่วยนอกที่ปิดบัญชีในแต่ละชั่วโมง (ตัวอย่าง: พีคช่วงสาย และบ่ายต้น)</summary>
+        private static double HourWeight(int hour) => hour switch
+        {
+            < 7 or > 19 => 0.05, 7 => 0.3, 8 => 0.7, 9 => 1.0, 10 => 1.25, 11 => 1.15, 12 => 0.6, 13 => 0.95, 14 => 1.05, 15 => 0.8, 16 => 0.5, 17 => 0.25, _ => 0.15,
+        };
+
+        public Task<IReadOnlyList<PendingPayment>> GetPendingOpdAsync(DateTime asOf, bool includePatientIdentity = false, CancellationToken cancellationToken = default)
+        {
+            // คนรอขึ้นกับช่วงเวลา (seed = วัน + ช่วง 5 นาที) — เลื่อนเวลาแล้วเห็นคนเปลี่ยน
+            var slot = asOf.Hour * 12 + asOf.Minute / 5;
+            var rng = new Random(DateOnly.FromDateTime(asOf).DayNumber * 1000 + slot);
+            var n = (int)Math.Round(HourWeight(asOf.Hour) * 22 * (0.8 + rng.NextDouble() * 0.4));
+            var pending = new List<PendingPayment>();
+            for (var i = 0; i < n; i++)
+            {
+                var payer = PickPayer(rng);
+                var wait = rng.Next(1, 60);
+                var premium = rng.NextDouble() < 0.2;
+                pending.Add(Identify(new PendingPayment("O", DashboardText.Reference(rng.Next(1_000_000, 9_999_999)), payer.Code, payer.Name,
+                    premium ? "Premium Clinic" : Clinics[rng.Next(Clinics.Length)], Money(rng, 300, 8_000), wait, wait > 10,
+                    Zone: premium ? PendingZones.PREMIUM : PendingZones.OPD, IsEmergency: !premium && rng.NextDouble() < 0.1,
+                    WaitStartSource: WaitStartSources.EXAM), includePatientIdentity, i));
+            }
+            return Task.FromResult<IReadOnlyList<PendingPayment>>(pending);
+        }
+
+        public Task<PaymentHoursReport> GetPaymentHoursAsync(DateOnly from, DateOnly to, CancellationToken cancellationToken = default)
+        {
+            var rows = new List<PaymentHourRow>();
+            for (var day = from; day <= to; day = day.AddDays(1))
+            {
+                if (day.DayOfWeek == DayOfWeek.Sunday) continue; // ตัวอย่าง: วันอาทิตย์ไม่มีคลินิก
+                var rng = new Random(day.DayNumber);
+                var scale = day.DayOfWeek == DayOfWeek.Saturday ? 0.3 : 1.0;
+                for (var hour = 6; hour <= 20; hour++)
+                {
+                    var opd = (int)Math.Round(HourWeight(hour) * 55 * scale * (0.75 + rng.NextDouble() * 0.5));
+                    var ipd = hour is >= 9 and <= 16 ? (int)Math.Round(rng.Next(0, 4) * scale) : 0;
+                    var receipts = (int)Math.Round(opd * 0.45);
+                    var waitAvg = 8 + HourWeight(hour) * 14 + rng.Next(0, 6);
+                    if (opd > 0) rows.Add(new PaymentHourRow(PaymentHourRow.FINDIS, "O", day, hour, opd, 0, (int)(waitAvg * opd), opd));
+                    if (ipd > 0) rows.Add(new PaymentHourRow(PaymentHourRow.FINDIS, "I", day, hour, ipd, 0));
+                    if (receipts > 0) rows.Add(new PaymentHourRow(PaymentHourRow.RECEIPT, "-", day, hour, receipts, receipts * Money(rng, 400, 3_000)));
+                }
+            }
+            return Task.FromResult(PaymentHoursBuilder.Build(from, to, rows));
+        }
+
         public Task<FinanceDashboard> GetAsync(bool includePatientIdentity = false, CancellationToken cancellationToken = default)
         {
             var now = ThaiClock.Now(_timeProvider);
@@ -83,11 +131,21 @@ namespace Financial.Services.Dashboard
                     var screened = inBilling ? rng.NextDouble() < 0.9 : rng.NextDouble() < 0.5; // ข้อมูลตัวอย่าง: มีคนรอคัดกรองให้เห็นเสมอ
                     drug = screened ? (inBilling ? DrugStages.IN_BILLING : DrugStages.SCREENED) : DrugStages.WAIT_SCREENING;
                     if (!screened) { screening = wait; wait = 0; inBilling = false; } // ยังไม่คัดกรอง = การเงินยังรับเรื่องไม่ได้
-                    else wait = Math.Max(0, wait - rng.Next(0, Math.Min(wait, 15) + 1));
+                    else
+                    {
+                        wait = Math.Max(0, wait - rng.Next(0, Math.Min(wait, 15) + 1));
+                        if (rng.NextDouble() < 0.15) drug = DrugStages.DISPENSED_EARLY; // รับยาแล้วแต่ยังไม่จ่ายเงิน
+                    }
                 }
+                var emergency = !premium && rng.NextDouble() < 0.12;
+                // ราว 15% หมอกดลัดเมนู (ไม่มี Examination Completed) → นับจากเหตุการณ์หลัง Send to Doctor
+                var source = rng.NextDouble() < 0.15
+                    ? (drug is null ? WaitStartSources.BILLING : drug == DrugStages.DISPENSED_EARLY ? WaitStartSources.DISPENSED : WaitStartSources.DRUG_ORDER)
+                    : WaitStartSources.EXAM;
                 pending.Add(Identify(new PendingPayment("O", DashboardText.Reference(rng.Next(1_000_000, 9_999_999)), payer.Code, payer.Name,
-                    premium ? "Premium Clinic" : Clinics[rng.Next(Clinics.Length)], Money(rng, 300, payer.Code == "F" ? 25_000 : 8_000), wait, inBilling,
-                    Zone: premium ? PendingZones.PREMIUM : PendingZones.OPD, DrugStage: drug, ScreeningMinutes: screening), includePatientIdentity, pending.Count));
+                    premium ? "Premium Clinic" : emergency ? "ห้องฉุกเฉิน" : Clinics[rng.Next(Clinics.Length)], Money(rng, 300, payer.Code == "F" ? 25_000 : 8_000), wait, inBilling,
+                    Zone: premium ? PendingZones.PREMIUM : PendingZones.OPD, DrugStage: drug, ScreeningMinutes: screening,
+                    IsEmergency: emergency, WaitStartSource: source), includePatientIdentity, pending.Count));
             }
             for (int i = 0, n = rng.Next(6, 16); i < n; i++)
             {

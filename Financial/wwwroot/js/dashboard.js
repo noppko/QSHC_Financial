@@ -44,11 +44,20 @@
         return p.InBilling ? "Medical Discharge แล้ว" : "มีคำสั่งจำหน่าย";
     }
 
+    // ป้าย ER (visit ฉุกเฉิน) + ป้ายเตือนเมื่อไม่มี Examination Completed (นับรอจากเหตุการณ์หลัง Send to Doctor)
+    function erBadge(p) {
+        return p.IsEmergency ? ` <span class="badge bg-red-600 text-white" title="ผู้ป่วยฉุกเฉิน (ER)">ER</span>` : "";
+    }
+    function startBadge(p) {
+        return p.WaitStartSource && p.WaitStartSource !== "EXAM"
+            ? ` <span class="badge bg-sand-100 text-stone-600" title="เริ่มนับรอจาก: ${escapeHtml(p.WaitStartText ?? "")}">ไม่มี Exam Completed</span>` : "";
+    }
+
     // ป้ายยา: มียา (คัดกรองแล้ว) / รอคัดกรอง / รับยาก่อนชำระ
     function drugBadge(p) {
         if (!p.DrugStage) return "";
-        const tone = p.WaitingScreening ? "bg-violet-100 text-violet-800" : p.DrugStage === "4" ? "bg-emerald-50 text-emerald-700" : "bg-violet-50 text-violet-700";
-        const label = p.WaitingScreening ? "💊 รอคัดกรอง" : p.DrugStage === "4" ? "💊 รับยาแล้ว" : "💊 คัดกรองแล้ว";
+        const tone = p.WaitingScreening ? "bg-violet-100 text-violet-800" : p.DrugStage === "4" ? "bg-amber-50 text-amber-800" : "bg-violet-50 text-violet-700";
+        const label = p.WaitingScreening ? "💊 รอคัดกรอง" : p.DrugStage === "4" ? "💊 รับยาแล้ว ยังไม่จ่ายเงิน" : "💊 คัดกรองแล้ว";
         return ` <span class="badge ${tone}" title="${escapeHtml(p.DrugStageText ?? "")}">${label}</span>`;
     }
 
@@ -114,8 +123,13 @@
 
     const showIdentity = root.dataset.identity === "true";
 
-    function renderPendingTable(d) {
+    // replay = เล่นย้อนหลัง: แสดงเฉพาะ OPD ณ เวลาที่เลือก, IPD แสดงข้อความว่าใช้ได้เฉพาะเวลาจริง
+    function renderPendingTable(d, replay = null) {
         for (const type of ["O", "I"]) {
+            if (replay && type === "I") {
+                document.getElementById("pendingBodyI").innerHTML = `<tr><td colspan="${showIdentity ? 8 : 6}" class="py-10 text-center text-stone-500">IPD แสดงเฉพาะเวลาจริง — กด "เวลาจริง" ที่ 3D เพื่อกลับ</td></tr>`;
+                continue;
+            }
             const list = d.PendingPayments.filter(p => p.Type === type).sort((a, b) => Number(b.InBilling) - Number(a.InBilling) || b.Amount - a.Amount); // รับเรื่องแล้วขึ้นบนสุด แล้วเรียงตามยอดเงิน
             setField(`Pending${type}Count3`, format.num(list.length));
             setField(`Pending${type}Amount2`, format.thb(list.reduce((s, p) => s + p.Amount, 0)));
@@ -124,9 +138,9 @@
                 const premiumBadge = (p.CounterZone === "P" || (p.Type === "O" && /premium/i.test(p.Location ?? ""))) ? ` <span class="badge bg-amber-50 text-amber-700">ห้อง Premium</span>` : "";
                 return `
                 <tr data-ref="${escapeHtml(p.Reference)}" class="${p.InBilling ? "bg-sky-50 hover:bg-sky-100/70" : ""}">
-                    <td class="tabular-nums">${escapeHtml(p.Reference)}${showIdentity ? "" : premiumBadge + drugBadge(p)}</td>${showIdentity ? `
+                    <td class="tabular-nums">${escapeHtml(p.Reference)}${showIdentity ? "" : erBadge(p) + premiumBadge + drugBadge(p) + startBadge(p)}</td>${showIdentity ? `
                     <td class="tabular-nums">${escapeHtml(p.Hn ?? "-")}</td>
-                    <td class="whitespace-nowrap">${escapeHtml(p.PatientName ?? "-")}${premiumBadge}${drugBadge(p)}</td>` : ""}
+                    <td class="whitespace-nowrap">${escapeHtml(p.PatientName ?? "-")}${erBadge(p)}${premiumBadge}${drugBadge(p)}${startBadge(p)}</td>` : ""}
                     <td class="num font-medium text-stone-900">${format.thb(p.Amount)}</td>
                     <td class="num ${waitClass(p)}">${waitCell(p)}</td>
                     <td>${escapeHtml(p.PayerName)}</td>
@@ -214,11 +228,16 @@
     function render(d) {
         window.__dashboardData = d;
         renderKpis(d);
-        renderPendingTable(d);
         renderCharts(d);
+        // ระหว่างดูย้อนหลัง: refresh อัตโนมัติไม่ทับตาราง/3D (dashboard-replay.js เป็นคนวาด)
+        if (window.app.replay) return;
+        renderPendingTable(d);
         // แจ้ง 3D Digital Twin (ES module) ให้วาดใหม่
         document.dispatchEvent(new CustomEvent("dashboard:data", { detail: d }));
     }
+
+    // ใช้ร่วมกับ dashboard-replay.js
+    window.app.pending.renderTable = renderPendingTable;
 
     async function refresh() {
         const btn = document.getElementById("refreshBtn");

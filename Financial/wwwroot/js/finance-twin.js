@@ -434,6 +434,7 @@ function init() {
       // เวลารอเฉลี่ยของการเงิน ไม่รวมคนที่ยังรอเภสัชคัดกรองยา
       const timed = list.filter(x => !x.item.WaitingScreening);
       const screening = list.length - timed.length;
+      const er = list.filter(x => x.item.IsEmergency).length;
       const avg = timed.length ? timed.reduce((s, x) => s + x.item.WaitingMinutes, 0) / timed.length : 0;
       const status = statusOf(zone.key, avg, timed.length);
       const st = STATUS[status];
@@ -442,6 +443,13 @@ function init() {
       zo.waitMat.color.set(st.soft); zo.waitMat.emissive.set(st.hex);
       zo.borderMat.color.set(st.hex);
       const waitText = zone.key !== "I" ? `${Math.round(avg)} นาที` : `${(avg / 60).toFixed(1)} ชม.`;
+      // ดูย้อนหลัง: IPD ไม่มีข้อมูลย้อนหลัง
+      if (data.Replay && zone.key === "I") {
+        cards.I.innerHTML = `
+          <span class="flex items-center gap-1.5 text-[11px] font-medium text-stone-700"><i class="size-2.5 rounded-[3px]" style="background:${zone.color}"></i>${zone.title}</span>
+          <span class="block text-[10px] text-stone-500">แสดงเฉพาะเวลาจริง</span>`;
+        continue;
+      }
       cards[zone.key].innerHTML = `
         <span class="flex items-center gap-1.5 text-[11px] font-medium text-stone-700">
           <i class="size-2.5 rounded-[3px]" style="background:${zone.color}"></i>${zone.title}
@@ -451,7 +459,7 @@ function init() {
           <b class="text-[22px] font-semibold leading-none text-stone-900">${format.num(list.length)}</b> คนรออยู่
           <span class="ml-1 text-[9px] text-stone-400">${format.thb(total)}</span>
         </span>
-        <span class="block text-[9.5px] text-stone-500">${timed.length ? `รอเฉลี่ย <b class="font-semibold ${st.tone}">${waitText}</b>` : list.length ? "" : "ไม่มีผู้รอชำระ"}${screening ? ` <span class="ml-1 font-medium text-violet-700">💊 รอคัดกรอง ${format.num(screening)}</span>` : ""}</span>`;
+        <span class="block text-[9.5px] text-stone-500">${timed.length ? `รอเฉลี่ย <b class="font-semibold ${st.tone}">${waitText}</b>` : list.length ? "" : "ไม่มีผู้รอชำระ"}${screening ? ` <span class="ml-1 font-medium text-violet-700">💊 รอคัดกรอง ${format.num(screening)}</span>` : ""}${er ? ` <span class="ml-1 rounded bg-red-600 px-1 font-semibold text-white">ER ${format.num(er)}</span>` : ""}</span>`;
     }
   }
 
@@ -473,13 +481,14 @@ function init() {
   function describe(item) {
     const { waitText, statusText } = window.app.pending;
     return `
-      <div class="mb-1 font-semibold text-stone-900">${ZONES[zoneOf(item)]?.title ?? item.Type} · ${escapeHtml(item.Reference)}</div>
+      <div class="mb-1 font-semibold text-stone-900">${ZONES[zoneOf(item)]?.title ?? item.Type} · ${escapeHtml(item.Reference)}${item.IsEmergency ? ` <span class="ml-1 rounded bg-red-600 px-1.5 text-[10px] font-semibold text-white">ER</span>` : ""}</div>
       <div class="grid grid-cols-[auto_1fr] gap-x-3 text-stone-600">
         ${item.PatientName || item.Hn ? `
         <span>ผู้ป่วย</span><b class="text-right text-stone-900">${escapeHtml(item.PatientName ?? "-")}</b>
         <span>HN</span><span class="text-right tabular-nums">${escapeHtml(item.Hn ?? "-")}</span>` : ""}
         <span>ค่าใช้จ่ายรวม</span><b class="text-right text-stone-900">${format.thb(item.Amount)}</b>
         <span>สถานะ</span><span class="text-right">${statusText(item)}</span>
+        ${item.WaitStartSource && item.WaitStartSource !== "EXAM" ? `<span>เริ่มนับรอจาก</span><span class="text-right text-amber-700">${escapeHtml(item.WaitStartText ?? "")}</span>` : ""}
         ${item.DrugStage ? `<span>ยา</span><span class="text-right text-violet-700">💊 ${escapeHtml(item.DrugStageText ?? "")}</span>` : item.Type === "O" ? `<span>ยา</span><span class="text-right text-stone-500">ไม่มียา — ชำระได้ทันที</span>` : ""}
         <span>กลุ่มผู้จ่าย</span><span class="text-right">${escapeHtml(item.PayerName)}</span>
         <span>${item.Type === "O" ? "คลินิก" : "หอผู้ป่วย"}</span><span class="text-right">${escapeHtml(item.Location)}</span>

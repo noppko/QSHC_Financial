@@ -104,6 +104,10 @@ namespace Financial.Tests.Integration
             { "cash1", "/Receivables/Imports?scheme=SSO", true },
             { "user1", "/Receivables/Imports",       false },
             { "user1", "/Receivables/Imports/Template?scheme=NHSO", false },
+            { "cash1", "/Reports/PaymentHours",      true },
+            { "cash1", "/Reports/PaymentHours?from=2026-01-01&to=2026-11-16", true },
+            { "user1", "/Reports/PaymentHours",      false },
+            { "user1", "/Home/PendingAt?at=10:30",   true },
             { "cash1", "/Receivables/Claims?scheme=CSMBS", true },
             { "user1", "/Receivables/Claims",        false },
             { "cash1", "/Receivables/Receivables?scheme=NHSO&review=true", true },
@@ -285,6 +289,37 @@ namespace Financial.Tests.Integration
             file.StatusCode.Should().Be(HttpStatusCode.OK);
             file.Content.Headers.ContentDisposition!.FileName.Should().Contain("AR_REMITTANCE_LGO.xlsx");
             file.Content.Headers.ContentType!.MediaType.Should().Contain("spreadsheetml");
+        }
+
+        [Fact]
+        public async Task DashboardReplay_ReturnsOpdAtChosenTime_AndPageHasControls()
+        {
+            var cash = await LoginAs("cash1");
+
+            var page = await cash.GetStringAsync("/");
+            page.Should().Contain("id=\"twinReplay\"").And.Contain("id=\"replayTime\"").And.Contain("dashboard-replay.js");
+
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var yesterday = DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd", inv);
+            using var json = System.Text.Json.JsonDocument.Parse(await cash.GetStringAsync($"/Home/PendingAt?date={yesterday}&at=10:30"));
+            json.RootElement.GetProperty("AsOf").GetDateTime().Should().Be(DateTime.Today.AddDays(-1).AddHours(10.5));
+            json.RootElement.GetProperty("Live").GetBoolean().Should().BeFalse();
+            var list = json.RootElement.GetProperty("PendingPayments").EnumerateArray().ToList();
+            list.Should().NotBeEmpty().And.OnlyContain(p => p.GetProperty("Type").GetString() == "O", "ย้อนหลังเฉพาะผู้ป่วยนอก");
+            list.Should().OnlyContain(p => p.GetProperty("Hn").ValueKind == System.Text.Json.JsonValueKind.Null, "ไม่ใช่ Admin ไม่มี HN");
+
+            using var future = System.Text.Json.JsonDocument.Parse(await cash.GetStringAsync($"/Home/PendingAt?date={DateTime.Today.AddDays(3).ToString("yyyy-MM-dd", inv)}&at=10:00"));
+            future.RootElement.GetProperty("AsOf").GetDateTime().Should().BeOnOrBefore(DateTime.Now.AddMinutes(1), "ดูอนาคตไม่ได้");
+
+            (await cash.GetAsync($"/Home/PendingAt?date={DateTime.Today.AddDays(-200).ToString("yyyy-MM-dd", inv)}&at=10:00")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }
+
+        [Fact]
+        public async Task PaymentHoursPage_ShowsPeakAndHeatmap_InReportsMenu()
+        {
+            var html = await (await LoginAs("cash1")).GetStringAsync("/Reports/PaymentHours");
+            html.Should().Contain("data-peak-hour").And.Contain("data-heatmap").And.Contain("hourChart");
+            html.Should().Contain("href=\"/Reports/PaymentHours\"", "เมนูรายงาน");
         }
 
         [Fact]

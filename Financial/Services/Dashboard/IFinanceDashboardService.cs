@@ -6,6 +6,14 @@ namespace Financial.Services.Dashboard
     {
         /// <param name="includePatientIdentity">true = ใส่ HN และชื่อ-สกุลในรายการผู้ป่วยรอชำระ — ใช้เฉพาะผู้ใช้ Admin เท่านั้น</param>
         Task<FinanceDashboard> GetAsync(bool includePatientIdentity = false, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// ผู้ป่วยนอก (OPD/Premium/ER) ที่รอชำระ ณ เวลาที่เลือก — เล่นย้อนหลังแบบ HOFLOW (IPD แสดงเฉพาะเวลาจริง)
+        /// </summary>
+        Task<IReadOnlyList<PendingPayment>> GetPendingOpdAsync(DateTime asOf, bool includePatientIdentity = false, CancellationToken cancellationToken = default);
+
+        /// <summary>ช่วงเวลาที่ผู้ป่วยชำระเงิน รายวัน × รายชั่วโมง (to = วันสุดท้าย รวมวันนั้น)</summary>
+        Task<PaymentHoursReport> GetPaymentHoursAsync(DateOnly from, DateOnly to, CancellationToken cancellationToken = default);
     }
 
     public static class DashboardText

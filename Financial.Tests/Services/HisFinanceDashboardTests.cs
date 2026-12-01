@@ -155,6 +155,94 @@ namespace Financial.Tests.Services
         }
 
         [Fact]
+        public void ReadPending_Ipd_MedicalDischargedNoDrugsNoCost_GoesHomeWithoutWaiting()
+        {
+            var table = new DataTable();
+            foreach (var c in new[] { "VisitUid", "WaitingSince", "InBilling", "LocationName", "PayorCategoryCode", "PayorCategory", "Amount", "PendingDrugItems" })
+                table.Columns.Add(c, c switch { "VisitUid" => typeof(long), "WaitingSince" => typeof(DateTime), "Amount" => typeof(decimal), "InBilling" or "PendingDrugItems" => typeof(int), _ => typeof(string) });
+            var since = Now.AddHours(-3);
+            table.Rows.Add(1L, since, 1, "หอ 5B", "A", "สปสช", 0m, 0);       // Medical D/C, ไม่มียา, ไม่มีค่าใช้จ่าย → กลับบ้านได้เลย
+            table.Rows.Add(2L, since, 1, "หอ 5B", "A", "สปสช", 0m, 2);       // ยังมียากลับบ้านค้างจ่าย → ยังรอ
+            table.Rows.Add(3L, since, 1, "หอ 5B", "A", "สปสช", 1_500m, 0);   // มีค่าใช้จ่าย → ยังรอการเงิน
+            table.Rows.Add(4L, since, 0, "หอ 5B", "A", "สปสช", 0m, 0);       // แค่สั่งจำหน่าย ยังไม่ Medical D/C → ยังแสดง
+
+            using var reader = table.CreateDataReader();
+            var rows = HisFinanceDashboardService.ReadPending(reader, "I", Now);
+
+            rows.Select(r => r.VisitUid).Should().Equal(2L, 3L, 4L);
+            HisFinanceDashboardService.CanGoHome(true, 0m, 0).Should().BeTrue();
+        }
+
+        [Fact]
+        public void ReadPending_Opd_NoDrugsNoCost_GoesHomeWithoutWaiting()
+        {
+            var table = new DataTable();
+            foreach (var c in new[] { "VisitUid", "WaitingSince", "InBilling", "LocationName", "LocationCode", "PayorCategoryCode", "PayorCategory", "Amount",
+                                      "DrugItems", "DrugVerified", "DrugDispensed", "DrugVerifiedAt" })
+                table.Columns.Add(c, c switch
+                {
+                    "VisitUid" => typeof(long), "WaitingSince" or "DrugVerifiedAt" => typeof(DateTime), "Amount" => typeof(decimal),
+                    "InBilling" or "DrugItems" or "DrugVerified" or "DrugDispensed" => typeof(int), _ => typeof(string),
+                });
+            var exam = Now.AddMinutes(-20);
+            table.Rows.Add(1L, exam, 0, "คลินิก", "D1", "A", "สปสช", 0m, 0, 0, 0, DBNull.Value);                 // ไม่มียา ไม่มีค่าใช้จ่าย → กลับบ้านได้เลย
+            table.Rows.Add(2L, exam, 0, "คลินิก", "D1", "A", "สปสช", 0m, 2, 2, 2, Now.AddMinutes(-15));         // ยาจ่ายครบแล้ว ไม่มีค่าใช้จ่าย → กลับบ้านได้เลย
+            table.Rows.Add(3L, exam, 0, "คลินิก", "D1", "A", "สปสช", 0m, 2, 0, 0, DBNull.Value);                 // ยังมียาค้าง → ยังแสดง
+            table.Rows.Add(4L, exam, 0, "คลินิก", "D1", "F", "เงินสด", 350m, 0, 0, 0, DBNull.Value);              // มีค่าใช้จ่าย → ยังรอชำระ
+
+            using var reader = table.CreateDataReader();
+            HisFinanceDashboardService.ReadPending(reader, "O", Now).Select(r => r.VisitUid).Should().Equal(3L, 4L);
+        }
+
+        [Fact]
+        public void ReadPending_Opd_ReadsEmergencyAndWaitStartSource()
+        {
+            var table = new DataTable();
+            foreach (var c in new[] { "VisitUid", "WaitingSince", "InBilling", "LocationName", "LocationCode", "PayorCategoryCode", "PayorCategory", "Amount",
+                                      "DrugItems", "DrugVerified", "DrugDispensed", "DrugVerifiedAt", "IsEmergency", "WaitStartSource" })
+                table.Columns.Add(c, c switch
+                {
+                    "VisitUid" => typeof(long), "WaitingSince" or "DrugVerifiedAt" => typeof(DateTime), "Amount" => typeof(decimal),
+                    "InBilling" or "DrugItems" or "DrugVerified" or "DrugDispensed" or "IsEmergency" => typeof(int), _ => typeof(string),
+                });
+            table.Rows.Add(1L, Now.AddMinutes(-10), 0, "ห้องฉุกเฉิน", "ER", "F", "เงินสด", 900m, 0, 0, 0, DBNull.Value, 1, "EXAM");
+            // หมอกดลัด: เริ่มนับจากจ่ายยา (PHADIS) — รับยาแล้วแต่ยังไม่จ่ายเงิน ยังต้องแสดงรอจ่าย
+            table.Rows.Add(2L, Now.AddMinutes(-7), 0, "คลินิก", "D1", "F", "เงินสด", 450m, 2, 2, 2, Now.AddMinutes(-9), 0, "DISPENSED");
+
+            using var reader = table.CreateDataReader();
+            var rows = HisFinanceDashboardService.ReadPending(reader, "O", Now);
+
+            rows[0].Should().Match<PendingPayment>(p => p.IsEmergency && p.WaitStartSource == WaitStartSources.EXAM);
+            rows[1].Should().Match<PendingPayment>(p => !p.IsEmergency && p.WaitStartSource == WaitStartSources.DISPENSED
+                && p.DrugStage == DrugStages.DISPENSED_EARLY && p.WaitingMinutes == 7);
+            rows[1].WaitStartText.Should().Contain("Send to Doctor");
+        }
+
+        [Fact]
+        public void PendingOpdSql_FinishesOnlyOnFindis_IncludesEr_AndFallsBackAfterSendToDoctor()
+        {
+            var name = typeof(HisFinanceDashboardService).Assembly.GetManifestResourceNames().Single(n => n.EndsWith("dashboard-pending-opd.sql"));
+            using var stream = typeof(HisFinanceDashboardService).Assembly.GetManifestResourceStream(name)!;
+            var text = new StreamReader(stream).ReadToEnd();
+            text.Should().Contain("ENTYPUID IN (1705, 1706)", "รวม ER");
+            text.Should().Contain("WHEN e.DepartmentUID = 44225 THEN 1", "จบเมื่อ FINDIS เท่านั้น").And.NotContain("IN (44225, 44226) THEN 1");
+            text.Should().Contain("44186").And.Contain("'DRUG_ORDER'").And.Contain("'DISPENSED'").And.Contain("'BILLING'");
+            // SQL Server: ฟังก์ชันรวมใน OUTER APPLY ห้ามมีคอลัมน์ภายนอก (ev.*) ปนกับคอลัมน์ภายใน (Msg 8124)
+            System.Text.RegularExpressions.Regex.IsMatch(text, @"\b(MIN|MAX|SUM|COUNT)\((?:[^()]|\([^()]*\))*\bev\.")
+                .Should().BeFalse("ห้ามอ้าง ev.* ภายใน MIN/MAX/SUM/COUNT");
+        }
+
+        [Fact]
+        public void PendingIpdSql_ChecksPendingDischargeDrugs()
+        {
+            var name = typeof(HisFinanceDashboardService).Assembly.GetManifestResourceNames().Single(n => n.EndsWith("dashboard-pending-ipd.sql"));
+            using var stream = typeof(HisFinanceDashboardService).Assembly.GetManifestResourceStream(name)!;
+            var text = new StreamReader(stream).ReadToEnd();
+            text.Should().Contain("PendingDrugItems").And.Contain("ORDCTUID = 48581").And.Contain("'DISPE'");
+            text.Should().NotContainAny("INSERT", "UPDATE ", "DELETE", "EXEC");
+        }
+
+        [Fact]
         public void PendingOpdSql_ReadsMedicationOrderLog()
         {
             var sql = typeof(HisFinanceDashboardService).Assembly.GetManifestResourceNames().Single(n => n.EndsWith("dashboard-pending-opd.sql"));

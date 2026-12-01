@@ -40,6 +40,7 @@ namespace Financial.Navigation
         internal const string ICON_LIST = "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01";
         public const string ICON_WALLET = "M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v1M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H5a2 2 0 0 1-2-2Zm14 7h.01";
         public const string ICON_BACK = "M15 18l-6-6 6-6";
+        internal const string ICON_CLOCK = "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-13v4l3 2";
         private const string ICON_SETTINGS = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-3a7.4 7.4 0 0 0-.1-1.3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.2-1.3L14.3 3h-4.6l-.4 2.4A7.6 7.6 0 0 0 7.1 6.7l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.6l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.2 1.3l.4 2.4h4.6l.4-2.4a7.6 7.6 0 0 0 2.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3Z";
 
         public static readonly IReadOnlyList<Group> Groups =
@@ -63,6 +64,7 @@ namespace Financial.Navigation
                     new("อปท.", "สิทธิ อปท. แยก OPD/IPD ในเขต/นอกเขต ตามปีงบประมาณ พร้อมส่งออก Excel", "Reports", "LgoFiscal", ICON_REPORT, AppPolicies.FINANCE),
                     new("ประกันสังคม", "สิทธิประกันสังคม แยก OPD/IPD ในเขต/นอกเขต ตามปีงบประมาณ พร้อมส่งออก Excel", "Reports", "SsoFiscal", ICON_REPORT, AppPolicies.FINANCE),
                 ]),
+                new("ช่วงเวลาชำระเงิน", "สรุปรายวัน/รายชั่วโมงว่าผู้ป่วยชำระเงินช่วงไหนมาก (heatmap) และเวลารอเฉลี่ย", "Reports", "PaymentHours", ICON_CLOCK, AppPolicies.FINANCE),
             ]),
             new("interface", "Interface",
             [

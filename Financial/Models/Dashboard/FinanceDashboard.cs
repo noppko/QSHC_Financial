@@ -91,8 +91,12 @@ namespace Financial.Models.Dashboard
         string? PatientName = null,
         string? Zone = null,   // ห้องการเงินใน 3D: PendingZones.OPD / PREMIUM / IPD (null = ตาม Type)
         string? DrugStage = null,      // DrugStages.* (OPD ที่มีคำสั่งยา) · null = ไม่มียา
-        int? ScreeningMinutes = null)  // รอเภสัชคัดกรองมาแล้ว (นับจากออกจากห้องตรวจ) — เฉพาะ DrugStage = WAIT_SCREENING
+        int? ScreeningMinutes = null,  // รอเภสัชคัดกรองมาแล้ว (นับจากออกจากห้องตรวจ) — เฉพาะ DrugStage = WAIT_SCREENING
+        bool IsEmergency = false,      // visit ER (AEPAT) — รอที่ห้องการเงิน OPD แสดงป้าย ER
+        string? WaitStartSource = null) // WaitStartSources.* — เริ่มนับรอจากเหตุการณ์ไหน (OPD)
     {
+        /// <summary>คำอธิบายจุดเริ่มนับรอ (กรณีหมอไม่กด Examination Completed จะบอกว่าใช้เหตุการณ์ไหนแทน)</summary>
+        public string? WaitStartText => WaitStartSource is null ? null : WaitStartSources.Text(WaitStartSource);
         /// <summary>ห้องการเงินที่ผู้ป่วยไปรอ — Premium Clinic แยกห้องจากคลินิก OPD อื่น</summary>
         public string CounterZone => Zone ?? Type;
 
@@ -137,6 +141,27 @@ namespace Financial.Models.Dashboard
             if (verified <= 0) return (WAIT_SCREENING, null);
             return (inBilling ? IN_BILLING : SCREENED, Later(verifiedAt));
         }
+    }
+
+    /// <summary>
+    /// จุดเริ่มนับรอชำระของ OPD (dashboard-pending-opd.sql คอลัมน์ WaitStartSource)
+    /// ปกติ = ออกจากห้องตรวจ · หมอกดลัดเมนู (ไม่มี SEEEN/CHKOUT) = เหตุการณ์แรกหลัง Send to Doctor
+    /// </summary>
+    public static class WaitStartSources
+    {
+        public const string EXAM = "EXAM";              // Examination Completed (SEEEN) / CHKOUT
+        public const string DRUG_ORDER = "DRUG_ORDER";  // สั่งยาหลัง Send to Doctor
+        public const string DISPENSED = "DISPENSED";    // จ่ายยา (PHADIS) หลัง Send to Doctor
+        public const string BILLING = "BILLING";        // การเงินรับเรื่อง (BLINP) หลัง Send to Doctor
+
+        public static string Text(string source) => source switch
+        {
+            EXAM => "ออกจากห้องตรวจ (Examination Completed)",
+            DRUG_ORDER => "สั่งยา หลัง Send to Doctor (ไม่มี Examination Completed)",
+            DISPENSED => "จ่ายยา (PHADIS) หลัง Send to Doctor (ไม่มี Examination Completed)",
+            BILLING => "การเงินรับเรื่อง หลัง Send to Doctor (ไม่มี Examination Completed)",
+            _ => source,
+        };
     }
 
     /// <summary>รหัสห้องการเงินใน 3D Digital Twin</summary>

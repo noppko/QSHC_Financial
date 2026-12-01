@@ -84,7 +84,7 @@
         <div class="flex flex-wrap items-center gap-3 border-b border-sand-200 px-5 py-3">
             <div>
                 <h2 id="twinTitle" class="font-semibold text-stone-900">3D Digital Twin — เงินที่รอชำระ แยก OPD / Premium Clinic / IPD</h2>
-                <p class="text-xs text-stone-500">แต่ละคนคือผู้ป่วย 1 ราย · สีเสื้อ = ระยะเวลารอ · เหรียญเหนือศีรษะ = ค่าใช้จ่ายรวม (ยิ่งสูงยิ่งมาก) · ยืนที่เคาน์เตอร์ = การเงินรับเรื่องแล้ว · OPD ไม่มียา นับจากตรวจเสร็จ (Examination Completed) หรือออกจากห้องตรวจ (CHKOUT) ถึงปิดบัญชี (FINDIS) · <span class="text-violet-700">OPD มียา ต้องให้ห้องยา (เภสัช) คัดกรองก่อน — นับจากคัดกรองเสร็จ · เสื้อม่วง 💊 = ยังรอเภสัชคัดกรอง (ยังไม่นับเวลารอการเงิน)</span> · Premium Clinic แยกห้องการเงิน · IPD นับจาก Medical Discharge</p>
+                <p class="text-xs text-stone-500">แต่ละคนคือผู้ป่วย 1 ราย · สีเสื้อ = ระยะเวลารอ · เหรียญเหนือศีรษะ = ค่าใช้จ่ายรวม (ยิ่งสูงยิ่งมาก) · ยืนที่เคาน์เตอร์ = การเงินรับเรื่องแล้ว · OPD และ <span class="font-medium text-red-700">ER</span> ไม่มียา นับจากตรวจเสร็จ (Examination Completed) หรือออกจากห้องตรวจ (CHKOUT) ถึงปิดบัญชี (FINDIS) — รับยาแล้วแต่ยังไม่ชำระยังนับว่ารอ · หมอไม่กด Examination Completed นับจากสั่งยา/จ่ายยา/การเงินรับเรื่อง หลัง Send to Doctor · <span class="text-violet-700">OPD มียา ต้องให้ห้องยา (เภสัช) คัดกรองก่อน — นับจากคัดกรองเสร็จ · เสื้อม่วง 💊 = ยังรอเภสัชคัดกรอง (ยังไม่นับเวลารอการเงิน)</span> · Premium Clinic แยกห้องการเงิน · IPD นับจาก Medical Discharge</p>
             </div>
             <div class="ml-auto flex flex-wrap items-center gap-2" role="group" aria-label="ตัวกรอง 3D">
                 <button type="button" class="btn-outline px-3 py-1.5 aria-pressed:border-brand-500 aria-pressed:bg-brand-50 aria-pressed:text-brand-700" data-twin-filter="all" aria-pressed="true">ทั้งหมด</button>
@@ -93,6 +93,23 @@
                 <button type="button" class="btn-outline px-3 py-1.5 aria-pressed:border-brand-500 aria-pressed:bg-brand-50 aria-pressed:text-brand-700" data-twin-filter="I" aria-pressed="false">IPD</button>
                 <button type="button" class="btn-ghost px-3 py-1.5" id="twinRotate" aria-pressed="false">หมุนอัตโนมัติ</button>
             </div>
+        </div>
+        <!-- ================= เล่นย้อนหลัง (แบบ HOFLOW): เลือกวันที่ + เลื่อนเวลา ================= -->
+        @{ var todayIso = DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture); }
+        <div class="flex flex-wrap items-center gap-3 border-b border-sand-200 bg-sand-50/60 px-5 py-2.5" id="twinReplay"
+             data-url="@Url.Action("PendingAt")" data-today="@todayIso" data-open="420" data-close="1200" data-max-days="@Financial.Controllers.HomeController.MAX_REPLAY_DAYS">
+            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-stone-600">
+                <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" /></svg>
+                ดูย้อนหลัง
+            </span>
+            <input type="date" id="replayDate" class="input w-40 !py-1 text-sm" max="@todayIso" value="@todayIso" aria-label="วันที่ที่จะดู" />
+            <input type="range" id="replayTime" min="420" max="1200" step="5" value="1200" aria-label="เลื่อนเวลา (07:00–20:00)"
+                   class="h-1.5 min-w-40 flex-1 cursor-pointer accent-brand-500 sm:max-w-md" />
+            <span class="w-12 text-sm font-semibold tabular-nums text-stone-800" id="replayLabel">สด</span>
+            <button type="button" id="replayLive" class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 disabled:cursor-default" disabled>
+                <span class="size-2 rounded-full bg-emerald-500"></span><span id="replayLiveText">เวลาจริง</span>
+            </button>
+            <span class="text-[11px] text-stone-500" id="replayNote">เลื่อนเวลาเพื่อดูผู้ป่วยนอกที่รอชำระ ณ เวลานั้น (IPD แสดงเฉพาะเวลาจริง)</span>
         </div>
         <div class="grid lg:grid-cols-[1fr_280px]">
             <div class="relative h-135 bg-linear-to-b from-sand-50 to-sand-200" id="twinStage">
@@ -200,5 +217,6 @@
 @section Scripts {
     <script src="~/lib/chartjs/chart.umd.min.js" asp-append-version="true"></script>
     <script src="~/js/dashboard.js" asp-append-version="true"></script>
+    <script src="~/js/dashboard-replay.js" asp-append-version="true"></script>
     <script type="module" src="~/js/finance-twin.js" asp-append-version="true"></script>
 }

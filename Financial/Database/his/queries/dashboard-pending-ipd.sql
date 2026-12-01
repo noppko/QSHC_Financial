@@ -4,6 +4,9 @@
 --   ยังไม่ปิดบัญชี = PACLSUID <> 44225 (FINDIS)
 --   รอตั้งแต่ = MedicalDischargeDttm (ถ้าไม่มีใช้ DischargeOrderDttm)
 --   ยอดเงิน = ค่าใช้จ่ายสะสมของ visit SUM(PatientBillableItem.NetAmount)
+--   ยาค้างจ่าย (ยากลับบ้าน) = รายการคำสั่งยา (PatientOrder.ORDCTUID 48581) ที่สั่งตั้งแต่วันที่มีคำสั่งจำหน่าย
+--     และยังไม่มีสถานะ DISPE / CANCLD / DISPCANCL ใน PatientOrderDetailHistory (HO63Database pharm-status.sql)
+--   แอปตัดผู้ป่วยที่ Medical Discharge แล้ว + ไม่มียาค้างจ่าย + ค่าใช้จ่าย 0 ออก (กลับบ้านได้เลย ไม่ต้องรอการเงิน)
 -- ไม่คืน HN/ชื่อ — คืนเฉพาะ VisitUid ซึ่งแอปจะแสดงเป็นรหัสอ้างอิงแบบย่อ
 -- params: ไม่มี
 SELECT v.UID                                                     AS VisitUid,
@@ -12,7 +15,8 @@ SELECT v.UID                                                     AS VisitUid,
        ISNULL(COALESCE(ward.Name, loc.Name), N'-')               AS LocationName,
        ISNULL(pay.PayorCategoryCode, '?')                        AS PayorCategoryCode,
        ISNULL(pay.PayorCategory, N'(ไม่ระบุ)')                   AS PayorCategory,
-       ISNULL(amt.Amount, 0)                                     AS Amount
+       ISNULL(amt.Amount, 0)                                     AS Amount,
+       ISNULL(rx.PendingDrugItems, 0)                            AS PendingDrugItems
 FROM PatientVisit v WITH (NOLOCK)
 CROSS APPLY (
     SELECT TOP 1 x.MedicalDischargeDttm, x.DischargeOrderDttm
@@ -37,6 +41,18 @@ OUTER APPLY (
     FROM PatientBillableItem bi WITH (NOLOCK)
     WHERE bi.PatientVisitUID = v.UID AND bi.StatusFlag = 'A'
 ) amt
+OUTER APPLY (
+    SELECT COUNT(*) AS PendingDrugItems
+    FROM PatientOrder po WITH (NOLOCK)
+    JOIN PatientOrderDetail pod WITH (NOLOCK) ON pod.PatientOrderUID = po.UID
+    WHERE po.PatientVisitUID = v.UID AND po.ORDCTUID = 48581 AND po.StatusFlag = 'A'
+      AND po.CWhen >= CAST(CAST(COALESCE(de.DischargeOrderDttm, de.MedicalDischargeDttm) AS DATE) AS DATETIME)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM PatientOrderDetailHistory h WITH (NOLOCK)
+          JOIN ReferenceValue rv WITH (NOLOCK) ON rv.UID = h.ORDSTUID
+          WHERE h.PatientOrderDetailUID = pod.UID AND rv.ValueCode IN ('DISPE', 'CANCLD', 'DISPCANCL'))
+) rx
 WHERE v.ENTYPUID = 1379
   AND v.StatusFlag = 'A'
   AND v.EndDttm IS NULL

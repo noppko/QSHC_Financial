@@ -69,6 +69,25 @@ namespace Financial.Controllers
             return View("Fiscal", await _reportService.GetAsync(scheme, s, years, cancellationToken));
         }
 
+        /// <summary>เลือกช่วงได้ไม่เกินกี่วัน (query รายชั่วโมงจาก HIS)</summary>
+        public const int MAX_PAYMENT_HOUR_DAYS = 92;
+
+        // GET: /Reports/PaymentHours?from=2026-10-17&to=2026-11-16 — ช่วงเวลาที่ผู้ป่วยชำระเงิน (ค่าเริ่มต้น 30 วันล่าสุด)
+        public async Task<IActionResult> PaymentHours(DateOnly? from, DateOnly? to,
+            [FromServices] IFinanceDashboardService dashboard, CancellationToken cancellationToken)
+        {
+            var today = DateOnly.FromDateTime(ThaiClock.Now(_timeProvider));
+            var end = to is { } t && t <= today ? t : today;
+            var start = from ?? end.AddDays(-29);
+            if (start > end) (start, end) = (end, start);
+            if (end.DayNumber - start.DayNumber + 1 > MAX_PAYMENT_HOUR_DAYS)
+            {
+                start = end.AddDays(-(MAX_PAYMENT_HOUR_DAYS - 1));
+                ViewData["Error"] = $"เลือกได้ไม่เกิน {MAX_PAYMENT_HOUR_DAYS} วัน — แสดง {start:dd/MM/yyyy}–{end:dd/MM/yyyy}";
+            }
+            return View(await dashboard.GetPaymentHoursAsync(start, end, cancellationToken));
+        }
+
         [HttpPost]
         public async Task<IActionResult> ExportFiscal(string? scheme, string? side, int? from, int? to, bool showVisits, CancellationToken cancellationToken)
         {
